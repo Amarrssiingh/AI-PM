@@ -2400,6 +2400,9 @@
 
 <button class="back-top" onclick="window.scrollTo({top:0,behavior:'smooth'})">↑</button>
 
+<!-- Supabase JS SDK (must load before the inline script below) -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
 <script>
 // ── Custom Sources System ──
 // Storage key pattern: cs_{cardId}
@@ -2757,11 +2760,88 @@ function revealHint(i) {
 
 
 // ══════════════════════════════════════════════════════════
-//  AUTH & USER SYSTEM
+//  SUPABASE CLIENT
 // ══════════════════════════════════════════════════════════
 
-const STORAGE_KEY = 'aipm_users_v2';
-const SESSION_KEY = 'aipm_session_v2';
+const { createClient } = supabase;
+const sb = createClient(
+  'https://ivkyghcygpptqwkwgfrk.supabase.co',
+  'sb_publishable_mJRIruYqVWI6KLvI6pSFPQ_ZM2tbyWt'
+);
+
+// ── Map Supabase snake_case row → camelCase JS object ──────
+function rowToUser(row) {
+  if (!row) return null;
+  return {
+    id:                   row.id,
+    name:                 row.name,
+    email:                row.email || '',
+    role:                 row.role,
+    goal:                 row.goal,
+    xp:                   row.xp          || 0,
+    streakDays:           row.streak_days || 1,
+    lastActive:           row.last_active || new Date().toDateString(),
+    joinDate:             row.join_date   || new Date().toISOString(),
+    completedCards:       row.completed_cards        || [],
+    moduleFirstComplete:  row.module_first_complete  || {},
+    customSources:        row.custom_sources         || {},
+    longestStreak:        row.longest_streak         || 1,
+  };
+}
+
+// ── Map camelCase JS object → Supabase snake_case row ──────
+function userToRow(user) {
+  return {
+    id:                    user.id,
+    name:                  user.name,
+    role:                  user.role,
+    goal:                  user.goal,
+    xp:                    user.xp,
+    streak_days:           user.streakDays,
+    last_active:           user.lastActive,
+    completed_cards:       user.completedCards,
+    module_first_complete: user.moduleFirstComplete || {},
+    custom_sources:        user.customSources       || {},
+    longest_streak:        user.longestStreak       || 1,
+  };
+}
+
+// ── Fetch profile row from Supabase ───────────────────────
+async function fetchProfile(userId) {
+  const { data, error } = await sb
+    .from('user_profiles')
+    .select('*')
+    .eq('id', userId)
+    .single();
+  if (error) { console.error('fetchProfile error:', error.message); return null; }
+  // Attach email from the auth session separately
+  const { data: { user } } = await sb.auth.getUser();
+  return rowToUser({ ...data, email: user?.email || '' });
+}
+
+// ── Save profile to Supabase ──────────────────────────────
+async function saveCurrentUser(userObj) {
+  const { error } = await sb
+    .from('user_profiles')
+    .upsert(userToRow(userObj));
+  if (error) console.error('saveCurrentUser error:', error.message);
+}
+
+// ── In-memory current user (avoids repeated fetches) ──────
+let _currentUser = null;
+function getCurrentUser()          { return _currentUser; }
+function setCurrentUser(userObj)   { _currentUser = userObj; }
+
+// ── Logout ────────────────────────────────────────────────
+async function doLogout() {
+  await sb.auth.signOut();
+  _currentUser = null;
+  location.reload();
+}
+
+// ══════════════════════════════════════════════════════════
+//  AUTH & USER SYSTEM
+// ══════════════════════════════════════════════════════════
 
 const LEVELS = [
   { id:0, name:'Beginner',     emoji:'🌱', color:'#64748b', desc:'Building foundations',        xpNeeded:0   },
@@ -2778,24 +2858,6 @@ const MODULE_NAMES = [
   'Safety & Ethics','AI Use Cases','AI PM Practice',
   'Industry Landscape','Free Resources','Self-Assessment','30-60-90 Plan'
 ];
-
-// ─── Storage helpers ───────────────────────────────────────
-function getUsers()    { try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; } }
-function saveUsers(u)  { localStorage.setItem(STORAGE_KEY, JSON.stringify(u)); }
-function getSession()  { try { return localStorage.getItem(SESSION_KEY); } catch { return null; } }
-function saveSession(e){ localStorage.setItem(SESSION_KEY, e); }
-function clearSession(){ localStorage.removeItem(SESSION_KEY); }
-
-function getCurrentUser() {
-  const email = getSession();
-  if (!email) return null;
-  return getUsers()[email] || null;
-}
-function saveCurrentUser(u) {
-  const users = getUsers();
-  users[u.email] = u;
-  saveUsers(users);
-}
 
 // ─── Onboarding state ─────────────────────────────────────
 let ob = { step:0, role:null, goal:null, startLevel:null, name:'', email:'', pw:'' };
@@ -2828,38 +2890,65 @@ function clearFerrs() {
   document.querySelectorAll('.auth-input').forEach(e => e.classList.remove('error'));
 }
 
-function doSignup() {
+async function doSignup() {
   clearFerrs();
   const name  = (document.getElementById('s0-name')?.value || '').trim();
   const email = (document.getElementById('s0-email')?.value || '').trim().toLowerCase();
   const pw    = document.getElementById('s0-pw')?.value || '';
   let ok = true;
-  if (!name)                { showFerr('s0-name-err',true); document.getElementById('s0-name').classList.add('error'); ok=false; }
-  if (!email||!email.includes('@')||!email.includes('.')){ showFerr('s0-email-err',true,'Please enter a valid email'); document.getElementById('s0-email').classList.add('error'); ok=false; }
-  if (pw.length < 6)        { showFerr('s0-pw-err',true); document.getElementById('s0-pw').classList.add('error'); ok=false; }
+  if (!name)                           { showFerr('s0-name-err',true,'Please enter your name');   document.getElementById('s0-name').classList.add('error');  ok=false; }
+  if (!email||!email.includes('@')||!email.includes('.')) { showFerr('s0-email-err',true,'Please enter a valid email'); document.getElementById('s0-email').classList.add('error'); ok=false; }
+  if (pw.length < 6)                   { showFerr('s0-pw-err',true,'Min. 6 characters');          document.getElementById('s0-pw').classList.add('error');    ok=false; }
   if (!ok) return;
-  const users = getUsers();
-  if (users[email]) { showFerr('s0-email-err',true,'An account with this email already exists'); document.getElementById('s0-email').classList.add('error'); return; }
-  ob.name=name; ob.email=email; ob.pw=btoa(pw); // simple obfuscation, not real security
+
+  // Disable button while waiting
+  const btn = document.querySelector('#s0-signup .auth-btn-primary');
+  if (btn) { btn.textContent = 'Creating account…'; btn.disabled = true; }
+
+  const { data, error } = await sb.auth.signUp({
+    email,
+    password: pw,
+    options: { data: { name } }
+  });
+
+  if (btn) { btn.textContent = 'Create Account →'; btn.disabled = false; }
+
+  if (error) {
+    showFerr('s0-email-err', true, error.message);
+    document.getElementById('s0-email').classList.add('error');
+    return;
+  }
+
+  // Store for onboarding steps — id comes from Supabase
+  ob.name   = name;
+  ob.email  = email;
+  ob.userId = data.user.id;
   goStep(1);
 }
 
-function doLogin() {
+async function doLogin() {
   clearFerrs();
   const email = (document.getElementById('s0-li-email')?.value || '').trim().toLowerCase();
   const pw    = document.getElementById('s0-li-pw')?.value || '';
-  const users = getUsers();
-  const user  = users[email];
-  if (!user)                          { showFerr('s0-li-err',true,'No account found with that email'); return; }
-  if (user.pw !== btoa(pw) && user.pw !== pw) { showFerr('s0-li-err',true,'Incorrect password'); return; }
-  saveSession(email);
-  hideOverlay();
-  initCourseUI(user);
-}
 
-function doLogout() {
-  clearSession();
-  location.reload();
+  const btn = document.querySelector('#s0-login .auth-btn-primary');
+  if (btn) { btn.textContent = 'Signing in…'; btn.disabled = true; }
+
+  const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+
+  if (btn) { btn.textContent = 'Sign In →'; btn.disabled = false; }
+
+  if (error) {
+    showFerr('s0-li-err', true, 'Incorrect email or password');
+    return;
+  }
+
+  const profile = await fetchProfile(data.user.id);
+  if (!profile) { showFerr('s0-li-err', true, 'Account found but profile missing — please contact support'); return; }
+
+  setCurrentUser(profile);
+  hideOverlay();
+  initCourseUI(profile);
 }
 
 function goStep(n) {
@@ -2899,26 +2988,47 @@ function selectStartLevel(el, lvl) {
   el.classList.add('sel'); ob.startLevel=lvl;
 }
 
-function completeOnboarding() {
+async function completeOnboarding() {
   if (ob.startLevel === null) { showStepError('Please select your starting level.'); return; }
   const startXP = [0, 100, 220][ob.startLevel];
+
+  const btn = document.querySelector('#auth-step-3 .auth-btn-primary');
+  if (btn) { btn.textContent = 'Setting up…'; btn.disabled = true; }
+
+  // Update the profile row that the trigger already created
+  const { error } = await sb.from('user_profiles').upsert({
+    id:           ob.userId,
+    name:         ob.name,
+    role:         ob.role,
+    goal:         ob.goal,
+    xp:           startXP,
+    streak_days:  1,
+    last_active:  new Date().toDateString(),
+    completed_cards:       [],
+    module_first_complete: {},
+    custom_sources:        {},
+    longest_streak:        1,
+  });
+
+  if (btn) { btn.textContent = 'Start Learning 🚀'; btn.disabled = false; }
+
+  if (error) { showStepError('Could not save profile: ' + error.message); return; }
+
+  // Build in-memory user object
   const user = {
-    name: ob.name, email: ob.email, pw: ob.pw,
+    id: ob.userId, name: ob.name, email: ob.email,
     role: ob.role, goal: ob.goal,
-    xp: startXP, completedCards: [],
-    visitedModules: [0],
-    joinDate: new Date().toISOString(),
+    xp: startXP, streakDays: 1, longestStreak: 1,
     lastActive: new Date().toDateString(),
-    streakDays: 1, longestStreak: 1,
-    moduleFirstComplete: {},  // modIdx → ISO date
+    joinDate: new Date().toISOString(),
+    completedCards: [], moduleFirstComplete: {}, customSources: {},
   };
-  saveCurrentUser(user);
-  saveSession(ob.email);
+  setCurrentUser(user);
+
   const fn = document.getElementById('wc-name');
   if (fn) fn.textContent = ob.name.split(' ')[0];
   goStep(4);
   document.getElementById('ob-steps').style.display = 'none';
-  // Animate welcome stats
   setTimeout(() => animateWelcomeStats(), 300);
 }
 
@@ -2940,7 +3050,7 @@ function animateWelcomeStats() {
 function launchCourse() {
   hideOverlay();
   const user = getCurrentUser();
-  initCourseUI(user);
+  if (user) initCourseUI(user);
 }
 
 function hideOverlay() {
@@ -2990,21 +3100,21 @@ function escHtml(s) {
 }
 
 function updateStreak(user) {
-  const today = new Date().toDateString();
-  const lastDate = user.lastActive || '';
+  const today     = new Date().toDateString();
   const yesterday = new Date(Date.now() - 86400000).toDateString();
+  const lastDate  = user.lastActive || '';
   if (lastDate !== today) {
     if (lastDate === yesterday) {
-      user.streakDays = (user.streakDays || 1) + 1;
+      user.streakDays    = (user.streakDays || 1) + 1;
       user.longestStreak = Math.max(user.longestStreak || 1, user.streakDays);
     } else if (lastDate !== today) {
       user.streakDays = 1;
     }
     user.lastActive = today;
-    saveCurrentUser(user);
+    saveCurrentUser(user); // async — fire and forget
   }
   const el = document.getElementById('sb-streak');
-  if (el) el.textContent = '🔥 ' + (user.streakDays || 1) + (user.streakDays === 1 ? ' day streak' : ' day streak');
+  if (el) el.textContent = '🔥 ' + (user.streakDays || 1) + ' day streak';
 }
 
 // ══════════════════════════════════════════════════════════
@@ -3050,7 +3160,7 @@ function injectDoneButtons(user) {
 function toggleDone(cardId, btn, card) {
   const user = getCurrentUser();
   if (!user) return;
-  const idx = user.completedCards.indexOf(cardId);
+  const idx    = user.completedCards.indexOf(cardId);
   const prevXP = user.xp;
   const modIdx = getCardModuleIdx(card);
   if (idx === -1) {
@@ -3059,7 +3169,6 @@ function toggleDone(cardId, btn, card) {
     btn.innerHTML = '<div class="done-ring">✓</div><span>Done</span>';
     card.classList.add('completed');
     user.xp += XP_PER_CARD;
-    // Module completion bonus
     if (modIdx >= 0 && isModuleComplete(modIdx, user)) {
       user.xp += XP_MOD_BONUS;
       if (!user.moduleFirstComplete) user.moduleFirstComplete = {};
@@ -3076,7 +3185,8 @@ function toggleDone(cardId, btn, card) {
     btn.innerHTML = '<div class="done-ring"></div><span>Mark Done</span>';
     card.classList.remove('completed');
   }
-  saveCurrentUser(user);
+  setCurrentUser(user);
+  saveCurrentUser(user); // async — fire and forget, UI stays snappy
   checkLevelUp(user, prevXP);
   updateUI(user);
   updateSidebarProgress(user);
@@ -3304,20 +3414,37 @@ document.addEventListener('click', e => {
 //  BOOT
 // ══════════════════════════════════════════════════════════
 
-(function boot() {
-  const user = getCurrentUser();
-  if (user) {
-    document.getElementById('auth-overlay')?.classList.add('hidden');
-    // Wait until cards are in DOM
-    const tryInit = () => {
-      if (document.querySelectorAll('.card').length > 0) {
-        initCourseUI(user);
-      } else {
-        setTimeout(tryInit, 80);
-      }
-    };
-    tryInit();
-  }
+(async function boot() {
+  // Check for an existing Supabase session (persisted in localStorage by the SDK)
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return; // no session → auth overlay stays visible
+
+  const profile = await fetchProfile(session.user.id);
+  if (!profile) return; // profile missing → show auth overlay
+
+  setCurrentUser(profile);
+  document.getElementById('auth-overlay')?.classList.add('hidden');
+
+  // Wait until cards are in DOM then initialise
+  const tryInit = () => {
+    if (document.querySelectorAll('.card').length > 0) {
+      initCourseUI(profile);
+    } else {
+      setTimeout(tryInit, 80);
+    }
+  };
+  tryInit();
+
+  // Listen for future auth changes (e.g. token refresh, sign-out in another tab)
+  sb.auth.onAuthStateChange(async (event, newSession) => {
+    if (event === 'SIGNED_OUT') {
+      setCurrentUser(null);
+      location.reload();
+    }
+    if (event === 'TOKEN_REFRESHED' && newSession) {
+      // Session refreshed silently — nothing to do, SDK handles storage
+    }
+  });
 })();
 
 // Init
